@@ -1,0 +1,7 @@
+
+
+
+cd /d D:\Blender\RandomShi\Modular Building Kitbasher
+git add .
+git commit -m "
+git push
