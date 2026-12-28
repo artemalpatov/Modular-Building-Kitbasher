@@ -8,6 +8,7 @@ bl_info = {
 }
 
 import bpy
+import random
 
 class OBJECT_OT_build_modular(bpy.types.Operator):
     bl_idname = "object.build_modular"
@@ -15,51 +16,101 @@ class OBJECT_OT_build_modular(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     
     def execute(self,context):
+        from mathutils import Vector
+        
+        def get_real_bounds(obj):
+            world_corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+            
+            min_x = min(v.x for v in world_corners)
+            max_x = max(v.x for v in world_corners)
+            min_y = min(v.y for v in world_corners)
+            max_y = max(v.y for v in world_corners)
+            min_z = min(v.z for v in world_corners)
+            max_z = max(v.z for v in world_corners)
+            
+            size = Vector((max_x - min_x, max_y - min_y, max_z - min_z))
+            
+            bottom_center_world =  Vector(((min_x + max_x) / 2, (min_y + max_y) / 2, min_z))
+            pivot_offset = bottom_center_world - obj.location
+            
+            return size, pivot_offset
+        
         ground_obj = context.scene.mod_ground_floor
         mid_obj = context.scene.mod_mid_floor
         roof_obj = context.scene.mod_roof_floor
-        floors = context.scene.mod_floors
+        
+        min_floors = context.scene.mod_min_floors
+        max_floors = context.scene.mod_max_floors
+        count_x = context.scene.mod_count_x
+        count_y = context.scene.mod_count_y
+        street = context.scene.mod_street
         
         if not mid_obj:
             self.report({'WARNING'}, "Choose at least middle floor object for floors generation")
             return {'CANCELLED'}
         
-        col_name = "Generated_Building"
+        if min_floors > max_floors:
+            min_floors = max_floors
+        
+        col_name = "Generated_Buildings"
         col = bpy.data.collections.get(col_name)
         if not col:
             col = bpy.data.collections.new(col_name)
             context.scene.collection.children.link(col)
             
-        start_x = mid_obj.location.x + mid.obj.dimensions.x + 2.0
-        start_y = mid_obj.location.y
-        current_z = mid_obj.location.z
+        active_modules = [obj for obj in (ground_obj, mid_obj, roof_obj) if obj]
+        bounds_data = {obj: get_real_bounds(obj) for obj in active_modules}
+
+        max_dim_x = max(bounds_data[obj][0].x for obj in active_modules)
+        max_dim_y = max(bounds_data[obj][0].y for obj in active_modules)
+
+        step_x = max_dim_x + street
+        step_y = max_dim_y + street
         
-        #Empty parent to move all building
-        parent_empty = bpy.data.objects.new("Building_Root", None)
-        parent_empty.location = (start_x, start_y, current_z)
-        col.objects.link(parent_empty)
-        
-        def spawn_module(source, name, z_offset):
-            new_obj = bpy.data.objects.new(name=name, object_data=source.data)
-            new_obj.parent = parent_empty
-            new_obj.location = (0, 0, z_offset)
-            new_obj.rotation_euler = source.rotation_euler
-            new_obj.scale = source.scale
-            col.objects.link(new_obj)
+        base_x = mid_obj.location.x + max_dim_x + 3.0
+        base_y = mid_obj.location.y
+        base_z = mid_obj.location.z
             
-        local_z = 0.0
-        
-        if ground_obj:
-            spawn_module(ground_obj, "Ground_Floor", local_z)
-            local_z += ground_obj.dimensions.z
+        def build_single_tower(pos_x, pos_y, floors_count, b_index):
+            #Empty parent to move all building
+            parent_empty = bpy.data.objects.new(f"Building_{b_index}_Root", None)
+            parent_empty.location = (pos_x, pos_y, base_z)
+            col.objects.link(parent_empty)
             
-        mid_height = mid_obj.dimensions.z
-        for i in range(mid_floors):
-            spawn_module(mid_obj, f"Mid_Floor {i+1}", local_z)
-            local_z += mid_height
+            def spawn_module(source, name, z_offset):
+                size, pivot_offset = bounds_data[source]
+                new_obj = bpy.data.objects.new(name=name, object_data=source.data)
+                new_obj.parent = parent_empty
+                new_obj.location = (-pivot_offset.x, -pivot_offset.y, z_offset - pivot_offset.z)
+                new_obj.rotation_euler = source.rotation_euler
+                new_obj.scale = source.scale
+                col.objects.link(new_obj)
+                
+            local_z = 0.0
+            if ground_obj:
+                spawn_module(ground_obj, f"B{b_index}_Ground", local_z)
+                local_z += bounds_data[ground_obj][0].z
+
+            mid_height = bounds_data[mid_obj][0].z
+            for i in range(floors_count):
+                spawn_module(mid_obj, f"B{b_index}_Mid_{i+1}", local_z)
+                local_z += mid_height
+
+            if roof_obj:
+                spawn_module(roof_obj, f"B{b_index}_Roof", local_z)
             
-        if roof_obj:
-            spawn_module(roof_obj, "Roof Top", local_z)
+                
+        building_num = 1
+        for x in range(count_x):
+            for y in range(count_y):
+                pos_x = base_x + (x * step_x)
+                pos_y = base_y + (y * step_y)
+                
+                rand_floors = random.randint(min_floors, max_floors)
+                
+                build_single_tower(pos_x, pos_y, rand_floors, building_num)
+                building_num += 1
+                
         
         return {'FINISHED'}
     
@@ -74,7 +125,7 @@ class OBJECT_OT_make_unique(bpy.types.Operator):
         count = 0
         for obj in context.selected_objects:
             if obj.type == 'MESH' and obj.data.users > 1:
-                obj.data = obj.datacopy()
+                obj.data = obj.data.copy()
                 count += 1
                 
         self.report({'INFO'}, f"Made Unique {count} Modules")
@@ -97,12 +148,22 @@ class VIEW3D_PT_modular_panel(bpy.types.Panel):
         box.prop(context.scene, "mod_roof_floor")
         
         box = layout.box()
-        box.label(text="Settings:", icon='PREFERENCES')
-        box.prop(context.scene, "mod_floors")
+        box.label(text="Height Variation:", icon='SORT_ASC')
+        row = box.row(align=True)
+        
+        row.prop(context.scene, "mod_max_floors")
+        row.prop(context.scene, "mod_min_floors")
+        
+        layout.separator()
+        box.label(text="City Block Gri:", icon='GRID')
+        row = box.row(align=True)
+        row.prop(context.scene, "mod_count_x")
+        row.prop(context.scene, "mod_count_y")
+        row.prop(context.scene, "mod_street")
         
         layout.separator()
         row = layout.row()
-        row.scale_y = 1.4
+        row.scale_y = 1.5
         row.operator("object.build_modular", icon='MOD_ARRAY')
         
         layout.separator()
@@ -126,7 +187,13 @@ def register():
     bpy.types.Scene.mod_roof_floor = bpy.props.PointerProperty(
         name="Roof (Top)", type=bpy.types.Object, poll=mesh_poll
     )
-    bpy.types.Scene.mod_floors = bpy.props.IntProperty(name="Mid Floors", default=4, min=1, max=100)
+    
+    bpy.types.Scene.mod_min_floors = bpy.props.IntProperty(name="Min", default=2, min=1, max=100)
+    bpy.types.Scene.mod_max_floors = bpy.props.IntProperty(name="Max", default=8, min=1, max=100)
+    
+    bpy.types.Scene.mod_count_x = bpy.props.IntProperty(name="Count X", default=3, min=1, max=50)
+    bpy.types.Scene.mod_count_y = bpy.props.IntProperty(name="Count Y", default=3, min=1, max=50)
+    bpy.types.Scene.mod_street = bpy.props.FloatProperty(name="Street Gap", default=2.0, min=0.0, max=50.0)
 
     
 def unregister():
@@ -136,7 +203,11 @@ def unregister():
     del bpy.types.Scene.mod_ground_floor
     del bpy.types.Scene.mod_mid_floor
     del bpy.types.Scene.mod_roof_floor
-    del bpy.types.Scene.mod_floors
+    del bpy.types.Scene.mod_min_floors
+    del bpy.types.Scene.mod_max_floors
+    del bpy.types.Scene.mod_count_x
+    del bpy.types.Scene.mod_count_y
+    del bpy.types.Scene.mod_street
 
     
 if __name__ == "__main__":
